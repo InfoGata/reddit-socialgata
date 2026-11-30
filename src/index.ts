@@ -1,6 +1,7 @@
 import { MessageType, UiMessageType } from "./shared";
 import { PluginRequestError, isPluginErrorLike, sanitizeUrl } from "./errors";
 import { hostAllowsNsfw } from "./lib/nsfw";
+import { ListingChildSubreddit, subredditToCommunity } from "./lib/subreddit";
 import { tokenRequestFor } from "./lib/token-request";
 import {
   AppTokenResponse,
@@ -68,21 +69,6 @@ interface ListingChildComment {
 interface ListingMore {
   kind: "more";
   data: ListingMoreData;
-}
-
-interface ListingChildSubreddit {
-  kind: "t5";
-  data: {
-    display_name: string;
-    public_description: string;
-    subscribers: number;
-    url: string;
-    title: string;
-    over_18?: boolean;
-    /** Styled icon; often "" for subreddits that only have `icon_img` */
-    community_icon?: string;
-    icon_img?: string;
-  };
 }
 
 /** An account, as `/users/search` lists it */
@@ -1271,18 +1257,6 @@ const getUser = async (request: GetUserRequest): Promise<GetUserResponse> => {
   };
 };
 
-const subredditToCommunity = (
-  sr: ListingChildSubreddit["data"]
-): Community => ({
-  apiId: sr.display_name,
-  name: sr.display_name,
-  description: sr.public_description || undefined,
-  originalUrl: `${REDDIT_PUBLIC_API_BASE}${sr.url}`,
-  nsfw: sr.over_18 || undefined,
-  iconUrl: sr.community_icon || sr.icon_img || undefined,
-  memberCount: sr.subscribers ?? undefined,
-});
-
 const redditUserToUser = (user: ListingChildUser["data"]): User => {
   const karma =
     user.link_karma !== undefined || user.comment_karma !== undefined
@@ -1317,7 +1291,7 @@ const getCommunities = async (
   }
   const items = json.data.children
     .filter((c: ListingChildSubreddit) => c.kind === "t5")
-    .map((c: ListingChildSubreddit) => subredditToCommunity(c.data));
+    .map((c: ListingChildSubreddit) => subredditToCommunity(c.data, REDDIT_PUBLIC_API_BASE));
 
   return {
     items,
@@ -1393,7 +1367,7 @@ const searchAccounts = async (
   if (typeId === "sr") {
     const communities = children
       .filter((c): c is ListingChildSubreddit => c.kind === "t5")
-      .map((c) => subredditToCommunity(c.data))
+      .map((c) => subredditToCommunity(c.data, REDDIT_PUBLIC_API_BASE))
       .filter((c) => allowNsfw || !c.nsfw);
     return { ...common, communities };
   }
