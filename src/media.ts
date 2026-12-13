@@ -1,6 +1,6 @@
 /**
- * Reddit media: shared url helpers, plus turning `media_metadata` into real
- * `<img>` tags inside a comment or selftext body.
+ * Reddit media: shared url helpers, plus turning the media a comment or
+ * selftext body refers to into markup the host shows inline.
  */
 
 /**
@@ -12,10 +12,13 @@
  *   instead of `u`, and `p` is only a 108/216px *still* frame.
  * - Giphy embeds — always `status: "invalid"` with no other keys at all, so the
  *   record key (`giphy|<id>`) is the only thing to work with.
+ *
+ * `e: "RedditVideo"` is a fourth, seen on text posts only and shaped unlike the
+ * rest: no `p` or `s`, just a signed `hlsUrl` and the size at the top level.
  */
 export interface MediaMetadataEntry {
   status: string;
-  /** "Image" | "AnimatedImage" */
+  /** "Image" | "AnimatedImage" | "RedditVideo" */
   e?: string;
   /** Mime type, e.g. "image/jpeg" */
   m?: string;
@@ -23,6 +26,10 @@ export interface MediaMetadataEntry {
   id?: string;
   p?: { u: string; x: number; y: number }[];
   s?: { u?: string; gif?: string; mp4?: string; x: number; y: number };
+  /** RedditVideo only. */
+  hlsUrl?: string;
+  x?: number;
+  y?: number;
 }
 
 /**
@@ -182,12 +189,70 @@ const buildImg = (doc: Document, media: EmbeddedMedia, link?: string) => {
   return img;
 };
 
+/** The player page of an uploaded video: `/link/<post or comment>/video/<id>/player`. */
+const VIDEO_PLAYER_PATH = /^\/link\/[a-z0-9]+\/video\/([a-z0-9]+)\/player\/?$/i;
+
+/** Cheap test for a body worth parsing; {@link videoId} makes the real check. */
+const MAY_HAVE_VIDEO = /\/video\/[a-z0-9]+\/player/i;
+
+const videoId = (href: string): string | undefined => {
+  try {
+    const { hostname, pathname } = new URL(href);
+    if (!/(^|\.)reddit\.com$/.test(hostname)) return undefined;
+    return pathname.match(VIDEO_PLAYER_PATH)?.[1];
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Marks links to Reddit's video player page as videos for the host to play.
+ *
+ * Driven by the link, not by `media_metadata`: comments with a video carry no
+ * metadata at all, and the id in the link is the v.redd.it id. Text posts do
+ * have an entry, whose signed url and dimensions are used when present, with
+ * the derived url behind it since the signature expires.
+ *
+ * The anchor is kept and only annotated, so a host that predates video embeds
+ * still shows a working link.
+ */
+const markVideos = (
+  anchors: Element[],
+  metadata: Record<string, MediaMetadataEntry> | undefined
+): boolean => {
+  let changed = false;
+  for (const anchor of anchors) {
+    const id = videoId(anchor.getAttribute("href") ?? "");
+    if (!id) continue;
+    const entry = metadata?.[id];
+    // Still processing, or failed: there is nothing to play yet.
+    if (entry && entry.status !== "valid") continue;
+
+    const derived = `https://v.redd.it/${id}/HLSPlaylist.m3u8`;
+    const signed = decodeHtmlEntities(entry?.hlsUrl);
+    anchor.setAttribute("data-sg-media", "video");
+    if (signed && isValidUrl(signed)) {
+      anchor.setAttribute("data-sg-src", signed);
+      anchor.setAttribute("data-sg-fallback", derived);
+    } else {
+      anchor.setAttribute("data-sg-src", derived);
+    }
+    if (entry?.x && entry.y) {
+      anchor.setAttribute("data-sg-width", String(entry.x));
+      anchor.setAttribute("data-sg-height", String(entry.y));
+    }
+    changed = true;
+  }
+  return changed;
+};
+
 /**
  * `media_metadata` describes a body's uploaded media; the body itself only
  * references it — as a bare link for anything Reddit hosts, or as
  * `![gif](giphy|<id>)` markdown for a giphy pick. Rewrites those references
  * into real `<img>` tags so the host renders them inline, in place, with the
- * surrounding prose untouched.
+ * surrounding prose untouched. Videos are found by their link instead; see
+ * {@link markVideos}.
  *
  * Returns `html` unchanged when there's nothing to embed, which is the common
  * case — roughly three quarters of comments in a media-heavy thread.
@@ -198,7 +263,7 @@ export const embedMedia = (
   metadata: Record<string, MediaMetadataEntry> | undefined
 ): string | undefined => {
   const keys = metadata ? Object.keys(metadata) : [];
-  if (!html || keys.length === 0) return html;
+  if (!html || (keys.length === 0 && !MAY_HAVE_VIDEO.test(html))) return html;
 
   // A DOMParser document has no browsing context: nothing is fetched and no
   // script runs. Serializing back out through innerHTML also escapes attribute
@@ -206,7 +271,7 @@ export const embedMedia = (
   const doc = new DOMParser().parseFromString(html, "text/html");
   const anchors = Array.from(doc.querySelectorAll("a[href]"));
   const used = new Set<Element>();
-  let changed = false;
+  let changed = markVideos(anchors, metadata);
 
   for (const key of keys) {
     const entry = metadata?.[key];

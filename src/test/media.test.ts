@@ -201,6 +201,92 @@ describe("embedMedia", () => {
 });
 
 /**
+ * Links and metadata as measured on r/whennews/comments/1yjp3uv (comments) and
+ * post 1yjqt44 (a text post).
+ */
+describe("embedMedia videos", () => {
+  const ID = "ljd2bxhs5a7i1";
+  const PLAYER = `https://reddit.com/link/19u1txkqihnhg/video/${ID}/player`;
+  const DERIVED = `https://v.redd.it/${ID}/HLSPlaylist.m3u8`;
+  const SIGNED_HLS = `https://v.redd.it/link/1yjqt44/asset/${ID}/HLSPlaylist.m3u8?a=1799747749%2CMjY5%3D%3D&v=1&f=sd`;
+
+  const link = (html: string | undefined) => parse(html).querySelector("a")!;
+
+  const videoEntry: MediaMetadataEntry = {
+    status: "valid",
+    e: "RedditVideo",
+    id: ID,
+    hlsUrl: SIGNED_HLS,
+    x: 1080,
+    y: 1920,
+  };
+
+  it("derives the stream from the link when a comment has no metadata", () => {
+    const a = link(embedMedia(anchor(PLAYER), PLAYER, undefined));
+    expect(a.getAttribute("data-sg-media")).toBe("video");
+    expect(a.getAttribute("data-sg-src")).toBe(DERIVED);
+    expect(a.hasAttribute("data-sg-fallback")).toBe(false);
+    // Still an ordinary link, for a host that doesn't know the marker.
+    expect(a.getAttribute("href")).toBe(PLAYER);
+    expect(a.textContent).toBe(PLAYER);
+  });
+
+  it("prefers a text post's signed url and takes its dimensions", () => {
+    const a = link(embedMedia(anchor(PLAYER), PLAYER, { [ID]: videoEntry }));
+    expect(a.getAttribute("data-sg-src")).toBe(SIGNED_HLS);
+    expect(a.getAttribute("data-sg-fallback")).toBe(DERIVED);
+    expect(a.getAttribute("data-sg-width")).toBe("1080");
+    expect(a.getAttribute("data-sg-height")).toBe("1920");
+  });
+
+  it("marks every video and leaves the prose and other links alone", () => {
+    const second = PLAYER.replace(ID, "7w3vm4ip9a7i1");
+    const result = parse(
+      embedMedia(
+        `<div class="md"><p>one <a href="${PLAYER}">a</a> two <a href="${second}">b</a> <a href="https://example.com/">c</a></p></div>`,
+        "",
+        undefined
+      )
+    );
+    expect(result.querySelectorAll('a[data-sg-media="video"]')).toHaveLength(2);
+    expect(result.querySelector("p")?.textContent).toBe("one a two b c");
+  });
+
+  it("embeds an image and a video from the same body", () => {
+    const result = parse(
+      embedMedia(anchor(SIGNED_FULL) + anchor(PLAYER), "", {
+        fz9n29scvzih1: imageEntry,
+        [ID]: videoEntry,
+      })
+    );
+    expect(result.querySelector("img")?.getAttribute("src")).toBe(SIGNED);
+    expect(result.querySelector("a")?.getAttribute("data-sg-src")).toBe(SIGNED_HLS);
+  });
+
+  it("leaves a video that isn't ready as a plain link", () => {
+    const html = anchor(PLAYER);
+    expect(
+      embedMedia(html, PLAYER, { [ID]: { status: "unprocessed" } })
+    ).toBe(html);
+  });
+
+  it.each([
+    ["another site", `https://example.com/link/abc/video/${ID}/player`],
+    ["a lookalike host", `https://notreddit.com/link/abc/video/${ID}/player`],
+    ["a path that only contains it", `https://reddit.com/r/x/link/abc/video/${ID}/player`],
+  ])("ignores %s", (_, href) => {
+    const html = anchor(href);
+    expect(embedMedia(html, href, undefined)).toBe(html);
+  });
+
+  it("accepts www and a trailing slash", () => {
+    const href = `https://www.reddit.com/link/abc/video/${ID}/player/`;
+    const a = link(embedMedia(anchor(href), href, undefined));
+    expect(a.getAttribute("data-sg-src")).toBe(DERIVED);
+  });
+});
+
+/**
  * Gallery fixtures mirror r/bald posts measured live: `gallery_data.items`
  * carries the display order and optional captions, `media_metadata` is a map
  * whose key order does not match, and a failed upload sits in it as
